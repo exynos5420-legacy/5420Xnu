@@ -1,0 +1,20 @@
+[binaries]
+c = '@ROOT@/gpu/toolchain/ios9-cc'
+cpp = '@ROOT@/gpu/toolchain/ios9-cxx'
+objc = '@ROOT@/gpu/toolchain/ios9-cc'
+ar = 'llvm-ar'
+strip = 'llvm-strip'
+pkg-config = 'pkg-config'
+
+[built-in options]
+c_args = ['-fno-stack-protector', '-D__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__=90000', '-I@ROOT@/gpu/toolchain/drm/include', '-I@ROOT@/build/mesa/include/drm-uapi']
+cpp_args = ['-fno-stack-protector', '-D__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__=90000', '-I@ROOT@/gpu/toolchain/drm/include', '-I@ROOT@/build/mesa/include/drm-uapi']
+
+[properties]
+pkg_config_libdir = '@ROOT@/gpu/toolchain/pkgconfig'
+
+[host_machine]
+system = 'darwin'
+cpu_family = 'arm'
+cpu = 'armv7'
+endian = 'little'
