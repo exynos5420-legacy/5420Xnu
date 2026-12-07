@@ -12,6 +12,7 @@
   mon.py swipe X0 Y0 X1 Y1 [steps]
   mon.py settime                 write host UTC into the S2MPS11 RTC (shim battery tick, next boot reads it)
   mon.py swipen N X0 Y0 X1 Y1 [steps]   N-finger fake swipe (multitouch tests)
+  mon.py wifijoin SSID [PASS]     kernel-side Wi-Fi join test (BcmJoin + host WPA2, no wifid)
   mon.py touchmode 0|1           exytouchd path: 0 HID report, 1 IOHIDEventSystem dispatch
   mon.py key home|power|volup|voldown [ms]   fake button press (shim ORs exy_touch_fake.buttons)
 """
@@ -168,6 +169,18 @@ def main():
         f.put_multi([]); f.off()
     elif c == "touchmode":  # touchmode 0|1: exytouchd HID-report path / IOHIDEventSystem dispatch path
         poke32(syms()["exy_touch_mode"] - VA2PA, int(a[0]))
+    elif c == "wifijoin":   # wifijoin SSID [PASS]: kernel-side BcmJoin test (no wifid)
+        pa = syms()["exy_wifi_testjoin"] - VA2PA
+        def put(off, b, n):
+            b = b.ljust(n, b"\0")[:n]
+            for i in range(0, n, 4): poke32(pa + off + i, int.from_bytes(b[i:i + 4], "little"))
+        put(4, a[0].encode(), 36); put(40, (a[1] if len(a) > 1 else "").encode(), 68)
+        poke32(pa, 1)
+        for _ in range(40):
+            time.sleep(1)
+            r = peek32(pa)
+            if r in (2, 3): break
+        print({1: "still running", 2: "LINKED", 3: "failed"}.get(r, hex(r)))
     elif c == "touchoff":
         poke32(syms()["exy_touch_fake"] - VA2PA, 0)
     elif c == "screen":   # FIMD1 WINCON0 ENWIN; via poke so it also works on older monitor builds

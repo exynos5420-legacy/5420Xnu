@@ -301,6 +301,15 @@ void exy_wifi_rx_event(const uint8_t *ev, uint32_t len)
         if (72u + dlen <= len) wifi_escan_event(estatus, ev + 72, dlen);
         return;
     }
+    {   /* every non-scan event while bringing a link up: type, status, reason, flags */
+        static uint32_t nlog;
+        uint32_t reason = ((uint32_t)ev[36] << 24) | ((uint32_t)ev[37] << 16) | ((uint32_t)ev[38] << 8) | ev[39];
+        uint32_t auth = ((uint32_t)ev[40] << 24) | ((uint32_t)ev[41] << 16) | ((uint32_t)ev[42] << 8) | ev[43];
+        if (nlog++ < 200u) {
+            w_puts("[WIFI-EV] t="); w_putx(etype); w_puts(" st="); w_putx(estatus); w_puts(" r="); w_putx(reason);
+            w_puts(" auth="); w_putx(auth); w_puts(" f="); w_putx(eflags); w_puts("\n");
+        }
+    }
     if (etype == 16u /* WLC_E_LINK */) {
         if ((eflags & 1u) && w_cur_ssid_len > 0u && (!w_wpa_active || w_wpa_done)) w_st.link_up = 1u;
         else if (!(eflags & 1u)) { w_st.link_up = 0u; exy_wlan_link_down(); }
@@ -487,7 +496,9 @@ static void wifi_add_bss(const uint8_t *b, uint32_t avail)
     w_state_unlock();
 }
 
-static volatile uint32_t w_escan_done;
+static volatile uint32_t w_escan_done = 1u;
+static volatile uint32_t w_escan_running;
+static int w_escan_done_or_idle(void) { return !w_escan_running || w_escan_done; }
 /* WLC_E_ESCAN_RESULT (69): data = wl_escan_result {buflen, version, sync_id(2), bss_count(2), bss_info[]} */
 static void wifi_escan_event(uint32_t status, const uint8_t *data, uint32_t dlen)
 {
@@ -504,10 +515,15 @@ static void wifi_escan_event(uint32_t status, const uint8_t *data, uint32_t dlen
     if (status != 8u /* WLC_E_STATUS_PARTIAL */) w_escan_done = 1u;
 }
 
+static volatile uint32_t w_joining;   /* a join is running: no escan (off-channel radio -> auth NO_ACK) */
 static uint32_t wifi_do_scan(int post_event)
 {
     if (!w_st.f2_ready || !w_power)
         return 0u;
+    if (w_joining) {
+        if (post_event) wifi_post_80211_event(10u, 0, 0u);   /* keep the cached list, answer wifid anyway */
+        return w_ap_cnt;
+    }
     /* "escan" iovar: wl_escan_params {version 1, action 1 (start), sync_id} + wl_scan_params (m0xnu's layout) */
     uint8_t q[6 + 8 + 64 + 2 * 13 + 2];         /* name, escan hdr, scan params + 13 channels */
     for (unsigned i = 0; i < sizeof(q); i++) q[i] = 0u;
@@ -522,9 +538,11 @@ static uint32_t wifi_do_scan(int post_event)
     for (unsigned c = 0u; c < 13u; c++) { sp[64u + c * 2u] = (uint8_t)(c + 1u); sp[65u + c * 2u] = 0x10u; }
     w_state_lock(); w_ap_cnt = 0u; w_ap_idx = 0u; w_state_unlock();
     w_escan_done = 0u;
+    w_escan_running = 1u;
     uint32_t ql = sizeof(q), st = 0u;
     int rc = bcm_cdc_cmd(263u /* WLC_SET_VAR */, 1, q, sizeof(q), &ql, &st);
     for (int t = 0; rc == 0 && t < 600 && !w_escan_done; t++) k_iosleep(10u);   /* up to 6 s */
+    w_escan_running = 0u;
     uint32_t found = w_ap_cnt;
     w_puts("[WIFI-SCAN] rc="); w_putx((uint32_t)rc); w_puts(" st="); w_putx(st);
     w_puts(" done="); w_putx(w_escan_done); w_puts(" aps="); w_putx(found);
@@ -535,6 +553,8 @@ static uint32_t wifi_do_scan(int post_event)
             char c = (char)w_aps[k].ssid[j];
             exy_putc((c >= 0x20 && c < 0x7f) ? c : '?');
         }
+        w_puts(" ch"); w_putx(w_aps[k].channel); w_puts(" rssi-"); w_putx((uint32_t)(-w_aps[k].rssi));
+        w_puts(" cap"); w_putx(w_aps[k].cap);
         w_puts("]");
     }
     w_puts("\n");
@@ -648,6 +668,14 @@ static int wifi_do_associate(const uint8_t *ad, uint32_t ad_len)
 {
     if (!w_st.f2_ready || ad_len < 56u)
         return 22;
+    w_puts("[WIFI-ASSOC] req len="); w_putx(ad_len); w_puts(":");
+    for (uint32_t i = 0; i < ad_len && i < 112u; i++) {
+        if (!(i & 15u)) w_puts("\n  ");
+        static const char hx[] = "0123456789abcdef";
+        extern void exy_putc(char);
+        exy_putc(hx[ad[i] >> 4]); exy_putc(hx[ad[i] & 15u]); exy_putc(' ');
+    }
+    w_puts("\n");
     uint16_t auth_lo = (uint16_t)ad[6] | ((uint16_t)ad[7] << 8);
     uint16_t auth_hi = (uint16_t)ad[8] | ((uint16_t)ad[9] << 8);
     uint32_t slen = (uint32_t)ad[12] | ((uint32_t)ad[13] << 8) | ((uint32_t)ad[14] << 16) | ((uint32_t)ad[15] << 24);
@@ -674,14 +702,18 @@ static int wifi_do_associate(const uint8_t *ad, uint32_t ad_len)
         if (klen == 32u) pmk = ad + 72u;
     }
     w_wpa_active = pmk ? 1 : 0;
-    int rc = exy_wlan_join(w_cur_ssid, slen, pmk);
-    int linked = 0;
-    if (rc == 0) {
-        for (int tries = 0; tries < 800 && !w_assoc_fail; tries++) {      /* 8 s */
+    int rc = -1, linked = 0;
+    w_joining = 1u;
+    while (!w_escan_done_or_idle()) k_iosleep(10u);
+    for (int attempt = 0; attempt < 3 && !linked; attempt++) {     /* auth NO_ACK / timeouts are transient */
+        w_assoc_fail = 0;
+        rc = exy_wlan_join(w_cur_ssid, slen, pmk);
+        for (int tries = 0; rc == 0 && tries < 800 && !w_assoc_fail; tries++) {      /* 8 s */
             if (w_wpa_active ? w_wpa_done : w_st.link_up) { linked = 1; break; }
             k_iosleep(10u);
         }
     }
+    w_joining = 0u;
     if (linked) {
         uint8_t bss[6] = { 0 };
         uint32_t bl = 6u, bst = 0xffffffffu;
@@ -1074,6 +1106,48 @@ static int wifi_en0_ioctl(void *ifp, uint32_t cmd, void *data)
 
 static void wifi_en0_detach(void *ifp) { (void)ifp; }
 
+/* cpu1mon test join (mon.py wifijoin SSID PASS): req 1 -> 2 linked / 3 failed */
+static void wifi_post_80211_event(uint32_t code, const void *extra, uint32_t extra_len);
+static void wifi_post_dl_event(uint32_t code);
+struct { volatile uint32_t req; char ssid[36]; char pass[68]; } exy_wifi_testjoin __attribute__((aligned(4)));
+extern int exy_wlan_join_pass(const char *ssid, const char *pass);
+static void wifi_test_join(void)
+{
+    exy_wifi_testjoin.ssid[35] = 0; exy_wifi_testjoin.pass[67] = 0;
+    uint32_t sl = 0; while (exy_wifi_testjoin.ssid[sl]) sl++;
+    w_cur_ssid_len = sl > 32u ? 32u : sl;
+    for (uint32_t i = 0; i < 32u; i++) w_cur_ssid[i] = i < w_cur_ssid_len ? (uint8_t)exy_wifi_testjoin.ssid[i] : 0u;
+    w_st.link_up = 0u; w_wpa_done = 0; w_assoc_fail = 0;
+    w_wpa_active = exy_wifi_testjoin.pass[0] ? 1 : 0;
+    int rc = -1, linked = 0;
+    w_joining = 1u;
+    while (!w_escan_done_or_idle()) k_iosleep(10u);
+    for (int attempt = 0; attempt < 3 && !linked; attempt++) {
+        w_assoc_fail = 0;
+        rc = exy_wlan_join_pass(exy_wifi_testjoin.ssid, exy_wifi_testjoin.pass);
+        for (int t = 0; rc == 0 && t < 1000 && !w_assoc_fail; t++) {
+            if (w_wpa_active ? w_wpa_done : w_st.link_up) { linked = 1; break; }
+            k_iosleep(10u);
+        }
+    }
+    w_joining = 0u;
+    w_puts("[WIFI-TESTJOIN] rc="); w_putx((uint32_t)rc); w_puts(" linked="); w_putx((uint32_t)linked);
+    w_puts(" fail="); w_putx((uint32_t)w_assoc_fail); w_puts(" wpa_done="); w_putx((uint32_t)w_wpa_done); w_puts("\n");
+    if (linked) {   /* same notifications as a wifid-initiated join */
+        uint8_t bss[6] = { 0 };
+        uint32_t bl = 6u, bst = 0xffffffffu;
+        if (bcm_cdc_cmd(23u /* WLC_GET_BSSID */, 0, bss, 6u, &bl, &bst) == 0 && bst == 0u)
+            for (int i = 0; i < 6; i++) w_cur_bssid[i] = bss[i];
+        w_st.link_up = 1u;
+        w_assoc_result = 1u;
+        wifi_post_80211_event(9u, 0, 0u);
+        wifi_post_80211_event(3u, 0, 0u);
+        wifi_post_80211_event(4u, 0, 0u);
+        wifi_post_dl_event(13u /* KEV_DL_LINK_ON */);
+    }
+    exy_wifi_testjoin.req = linked ? 2u : 3u;
+}
+
 /* control thread: async scan / associate requests from the Apple80211 ioctls (the bus is wlan.c's) */
 static void wifi_rx_thread(void *param, int wait_res)
 {
@@ -1096,6 +1170,7 @@ static void wifi_rx_thread(void *param, int wait_res)
                 continue;
             }
         }
+        if (exy_wifi_testjoin.req == 1u) { wifi_test_join(); continue; }
         if (w_scan_pending) {
             w_scan_pending = 0u;
             k_iosleep(30u);

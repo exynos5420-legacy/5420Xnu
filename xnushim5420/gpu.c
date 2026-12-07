@@ -495,6 +495,28 @@ int exy_sgx_start(void *self, void *provider)
         if (l) gpu_mtx = iolock_mach(l);
     }
     exy_mali_printf("MALI: sgx service start %x\n", (UINT32)(uintptr_t)self);
+    {   /* IOPlatformUUID (m0xnu): XNU publishes it when an NVRAM controller registers and we have none, so
+         * sys_gethostuuid() blocks forever -> configd's IPConfiguration load() never returns and configd's
+         * plugin thread stalls (no KernelEventMonitor, no DHCP, no Network keys). */
+        static int uuid_done;
+        void *plat = *(void *const *)0x804587c4;                      /* gIOPlatform */
+        if (!uuid_done && plat) {
+            void *str = ((void *(*)(const char *))0x8031a9a1)("45584F53-3534-3230-8547-414C4C544531");   /* OSString::withCString */
+            if (str) {
+                void *(*get_prov)(void *) = *(void *(**)(void *))(*(uintptr_t *)plat + 0x1ccu);
+                void *prov = get_prov(plat);
+                if (prov) {
+                    int (*set_prop)(void *, const char *, void *) = *(int (**)(void *, const char *, void *))(*(uintptr_t *)prov + 0x60u);
+                    set_prop(prov, "IOPlatformUUID", str);
+                }
+                ((void (*)(const char *, void *))0x80333d61)("IOPlatformUUID", str);   /* IOService::publishResource */
+                void (*rel)(void *) = *(void (**)(void *))(*(uintptr_t *)str + 0x14u);
+                rel(str);
+                uuid_done = 1;
+                exy_mali_printf("MALI: IOPlatformUUID published\n");
+            }
+        }
+    }
     {
         extern void exy_muic_uart(void);
         static int muic_done;

@@ -25,7 +25,7 @@ and the tab's stock Android `system.img`. Firmware keys are the public ones from
 | Touch | Single touch works | Synaptics RMI4 over I2C0 -> `exytouchd` HID bridge. Multitouch: not yet |
 | Buttons | Work | Home, Power (sleep/wake), Volume +/- with HUD; book cover = sleep/wake |
 | Audio | Works | WM5102 over SPI + I2S0/IDMA, native IOAudio2Device (speaker/headphones) |
-| Wi-Fi | Scan + join | BCM4354 over SDIO, en0 + Apple80211 for Settings, host WPA2-PSK. No DHCP check yet |
+| Wi-Fi | Works | BCM4354 over SDIO, en0 + Apple80211 for Settings, host WPA2-PSK, DHCP; Safari loads HTTPS pages |
 | Battery | Works | MAX17050 gauge + MAX77888 charger as IOPMPowerSource (percentage, charging) |
 | RTC | Works | S2MPS11 RTC (set it once with `mon.py settime`) |
 | Sensors | Read, not passed to iOS | BMA255, BMG160, AK09911C, CM3323, hall switch (`sensors.c`) |
@@ -180,7 +180,8 @@ legacy/       m0xnu's original Exynos 4412 tree
 - **Flat gray dock.** SpringBoard's blurred-wallpaper backdrop isn't rendered by the GL path yet.
 - **Root is read-only.** iOS refuses `mount -uw /` (the classic remount patch is still missing), so Cydia can't
   install packages yet.
-- **Wi-Fi workaround.** configd never lists en0; wifid is patched to skip that check.
+- **Wi-Fi workaround.** wifid is still patched to skip configd's en0 check. It was needed while configd stalled (no
+  `IOPlatformUUID`, now published by the shim, as in m0xnu) and may no longer be required.
 - **No sensor data in iOS.** The sensors aren't wired to Apple's embedded sensor drivers.
 
 ## Credits

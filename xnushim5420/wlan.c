@@ -177,6 +177,17 @@ int exy_wlan_join(const uint8_t *ssid, uint32_t slen, const uint8_t *pmk)
 
 void exy_wlan_link_down(void) { bus_lock(); BcmWpaLinkDown(bcm); bus_unlock(); }
 
+/* debug: plain BcmJoin with a passphrase (PBKDF2 in the core), as the UEFI WlanTest does */
+int exy_wlan_join_pass(const char *ssid, const char *pass)
+{
+    if (exy_wlan.stage < 5) return -1;
+    bus_lock();
+    EFI_STATUS st = BcmJoin(bcm, ssid, (pass && pass[0]) ? pass : NULL);
+    bus_unlock();
+    exy_mali_printf("WLAN: test join '%s' -> %x\n", ssid, (uint32_t)st);
+    return EFI_ERROR(st) ? -2 : 0;
+}
+
 static void wlan_thread(void *param, int wr)
 {
     (void)param; (void)wr;
