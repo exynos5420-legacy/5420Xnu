@@ -773,3 +773,28 @@ cont. mode 2; read ST1..ST2 in one burst or it latches DOR), CM3323 0x10 (RGBW),
   fstab", and once a kernel prefetch abort (fsr 0xF, permission) on core 2 at 0x80d44c08 =
   IO80211Controller::getMetaClass, called through an object's vtable from OSMetaClass code: the IO80211 kext
   text page was no longer executable on that core (kext memory released? the shim borrows IO80211 classes).
+
+## 2026-12-07 night: real jailbreak kernel patches (Cydia) instead of patching installd
+
+Patching installd's AllowAdHocSigning (0x473c4) was the wrong layer: installd reports
+"0xe800801c No code signature found" because its own
+`-[MIGlobalConfiguration codeSigningEnforcementIsDisabled]` consults the *kernel's*
+enforcement state (csops + the enforcement globals). A real untether doesn't touch
+installd at all - it disables code-signing enforcement in the kernel, and installd then
+takes its "allowing bundle despite its ad-hoc signature" path.
+
+Cloned LukeZGD/Legacy-iOS-Kit (ships EverPwnage for 9.0-9.3.4) and EverPwnage itself.
+Its daibutsu `jailbreak.c` applies, on the live kernel: cs_enforcement_disable=1,
+amfi_get_out_of_my_way=1, proc_enforce=0, PE_i_can_has_debugger_1/2=1, vm_fault_enter
+(skip unsigned-page bail), NOP vm_map_enter/protect/csops/amfi_file_check_mmap/
+sandbox_call/mapForIO/tfp0, mount bne->b, and nulls ~31 sandbox mac_policy_ops hooks.
+
+We build the kernelcache (nothing checks its signature), so we apply the same set
+statically at build time. Offsets were derived by compiling EverPwnage's patchfinder.c
+on the host (tools/jb/pf_host.c) against our exact kernelcache (xnu-3248.61.1 S5L8940X,
+13G36), not guessed - see tools/jb/README.md and tools/jb/offsets.txt. Implemented in
+mkxnu5420.py:apply_jb_patches(). Boot-args already carry
+cs_enforcement_disable=1 amfi_get_out_of_my_way=1; the PE_i_can_has_debugger patch is
+what makes AMFI actually honour them (release kernels gate those args behind debug).
+The static installd AllowAdHocSigning patch is now redundant and should be dropped once
+the kernel patch is confirmed on-device to surface the Cydia icon.

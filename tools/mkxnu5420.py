@@ -641,6 +641,71 @@ def build_shim(text_va, data_va):
         return out[0], out[1], out[2], syms
 
 
+# daibutsu / EverPwnage kernel patch set for this exact kernelcache
+# (xnu-3248.61.1 S5L8940X, 13G36 / iPad2,2 9.3.5). Offsets were produced by
+# compiling LukeZGD/EverPwnage's patchfinder.c on the host against this kernel
+# (work/jb/pf_host.c) -- same code a real untether runs on-device, so the sites
+# match the published jailbreak rather than being guessed. Applied statically to
+# the kernelcache (we build it; nothing checks its signature) instead of at
+# runtime via an exploit. This is what lets installd register and iOS launch an
+# ad-hoc-signed app like Cydia: installd's -[MIGlobalConfiguration
+# codeSigningEnforcementIsDisabled] consults the kernel's enforcement state, and
+# with cs_enforcement_disable + PE_i_can_has_debugger set it takes the "allowing
+# bundle despite its ad-hoc signature" path instead of 0xe800801c.
+JB_SBOPS = 0x80f8b338          # sandbox mac_policy_ops table
+JB_SB_ZERO = (                 # mpo_* fields daibutsu nulls out (offsetof into mac_policy_ops)
+    72, 144, 360, 632, 1336, 480, 980, 1008, 1016, 1020, 1024, 1028, 1032, 1036, 1040,
+    1044, 1056, 1060, 1068, 1080, 1100, 1104, 1108, 1112, 1116, 1120, 1124, 1128, 1132,
+    1212, 1264)
+
+
+def apply_jb_patches(img, v2p, start):
+    def w32(va, val):
+        struct.pack_into("<I", img, v2p(va) - start, val)
+
+    def cur(va):
+        return struct.unpack_from("<I", img, v2p(va) - start)[0]
+
+    NOP = 0xbf00bf00
+    # code patches: neutralise the signature / enforcement checks
+    for va, old16 in ((0x8007e234, 0xf026),   # vm_map_enter
+                      (0x8007faa4, 0xf021),   # vm_map_protect
+                      (0x809c4722, 0xf040),   # mapForIO (kIOReturnLockedWrite)
+                      (0x802c2b42, 0xd00c),   # csops
+                      (0x8076489a, 0x2800),   # amfi_file_check_mmap
+                      (0x80f17748, 0xf003),   # sandbox: _mac_vnode_check* i_can_has_debugger gate
+                      (0x802fded8, 0xf000)):  # task_for_pid 0 (tfp0)
+        assert struct.unpack_from("<H", img, v2p(va) - start)[0] == old16, f"JB code {va:#x}"
+        w32(va, NOP)
+    # vm_fault_enter: skip the "page not validly signed" bail (movs r2,#1)
+    o = v2p(0x80076f1e) - start
+    assert struct.unpack_from("<H", img, o)[0] == 0x69ba, "JB vm_fault_enter"
+    struct.pack_into("<H", img, o, 0x2201)
+    # mount: bne.n -> b.n so MNT_UPDATE remounts of / are allowed (byte 0xd1 -> 0xe0)
+    o = v2p(0x800f1381) - start
+    assert img[o] == 0xd1, "JB mount"
+    img[o] = 0xe0
+    # data globals
+    assert cur(0x80404124) == 1, "JB proc_enforce"
+    w32(0x80404124, 0)                         # proc_enforce = 0
+    w32(0x803a92c4, 1)                         # PE_i_can_has_debugger_1 = 1
+    w32(0x80457070, 1)                         # PE_i_can_has_debugger_2 = 1
+    # AMFI: amfi_get_out_of_my_way (byte-1) and cs_enforcement_disable
+    oa = v2p(0x80780bf0) - start
+    assert img[oa] == 0 and img[oa + 1] == 0, "JB cs_enforcement"
+    img[oa] = 1
+    img[oa + 1] = 1
+    # sandbox: null the vnode/proc/mmap/exec mac hooks. Sanity-check the table base
+    # via hooks known to be populated (exec, cred_label_update_execve); not every
+    # slot is used, so the rest are zeroed idempotently like daibutsu does.
+    assert cur(JB_SBOPS + 1032) & 0xfff00000 == 0x80f00000, "JB sbops base (vnode_check_exec)"
+    assert cur(JB_SBOPS + 72) & 0xfff00000 == 0x80f00000, "JB sbops base (cred_update_execve)"
+    for off in JB_SB_ZERO:
+        w32(JB_SBOPS + off, 0)
+    print(f"[mkxnu] jailbreak: cs_enforcement/AMFI/sandbox patched "
+          f"({len(JB_SB_ZERO)} mac hooks nulled)")
+
+
 def build(cps, stop, cmdline, ramdisk=None, emmc_root=False, fb=False, trust_cache=(),
           disp=False, gpu=False, gpu_demo=False, emmc_var=False, mon=None, blobs=()):
     m = open(KERNEL, "rb").read()
@@ -780,6 +845,9 @@ def build(cps, stop, cmdline, ramdisk=None, emmc_root=False, fb=False, trust_cac
         o = v2p(va) - start
         assert struct.unpack_from("<I", img, o)[0] == old_w, f"TLB op at {va:#x}"
         struct.pack_into("<I", img, o, new_w)
+
+    apply_jb_patches(img, v2p, start)
+
     # TEX remap: XNU loads PRRR = 0x1f08022a (NS1=1, NS0=0), so Normal pages whose PTE has S=0 are
     # non-shareable -> no cross-core D-cache coherency on the A15. Set NS0 too (PRRR 0x1f0c022a) so every
     # Normal mapping is inner shareable. common start path (boot cpu + secondaries): movt r11, #0x1f08.

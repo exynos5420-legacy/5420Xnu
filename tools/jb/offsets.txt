@@ -1,0 +1,16 @@
+# kbase 0x80001000. Absolute VAs patched by apply_jb_patches (13G36 iPad2,2).
+vm_fault_enter        80076f1e  movs r2,#1 (0x2201)
+vm_map_enter          8007e234  NOP
+vm_map_protect        8007faa4  NOP
+mapForIO              809c4722  NOP
+csops                 802c2b42  NOP
+amfi_file_check_mmap  8076489a  NOP
+sandbox_call_dbg      80f17748  NOP
+tfp0_patch            802fded8  NOP
+mount                 800f1381  bne.n -> b.n (byte 0xd1->0xe0)
+proc_enforce          80404124  = 0
+PE_i_can_has_debugger_1 803a92c4 = 1
+PE_i_can_has_debugger_2 80457070 = 1
+amfi_get_out_of_my_way  80780bf0 = 1
+cs_enforcement_disable  80780bf1 = 1
+sandbox_mac_policy_ops  80f8b338 (+31 mpo_* hooks nulled)
