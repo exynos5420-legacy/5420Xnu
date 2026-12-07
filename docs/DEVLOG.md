@@ -756,3 +756,20 @@ xnushim5420/sensors.c: legacy I2C3 (GPA1(2/3) func 3, SYS_I2C_CFG bit 3 = legacy
 BMA255 0x18 (id FA, +-2 g, 1/1024 g), BMG160 0x68 (id 0F, 2000 dps), AK09911C 0x0C (id 48/05, /RESET GPG2(0) pulse,
 cont. mode 2; read ST1..ST2 in one burst or it latches DOR), CM3323 0x10 (RGBW), cover hall GPX0(1) active low.
 100 ms thread_call; kern.exysensors (struct exy_sensors) + `mon.py sym exy_sensors 64`. Not yet delivered to iOS.
+
+## 2026-12-07 evening: Wi-Fi done, Cydia, SMP retry
+
+- Wi-Fi works end to end (Settings join, DHCP, Safari HTTPS). Causes found: v1awifi BCM4354 firmware fails auth
+  (status 2/5) -> chagall stock firmware; configd's plugin thread blocked in IPConfiguration load() ->
+  gethostuuid() waits for the IOPlatformUUID resource, published only when an NVRAM controller registers ->
+  shim publishes it (gpu.c, m0xnu's fix); first WPA handshake sometimes fails -> join retries; no escans during joins.
+  Found with a configd thread dump from exytouchd (task_for_pid + thread_get_state + r7 frame walk).
+- Cydia: LaunchServices rebuild (csstore in /var/containers/Data/System/<uuid>/Library/Caches) skips it;
+  installd log: "+[MICodeSigningVerifier _validateSignatureAndCopyInfoForURL:...]: Failed to verify code signature
+  of /Applications/Cydia.app : 0xe800801c (No code signature found.)". Tried: installd AllowAdHocSigning patch
+  (0x473c4), thinning Cydia to its signed armv6 slice. Still skipped. Next: why libmis sees no signature.
+- SMP: `--mon-core 3` puts cpu1mon on core 3, iOS on cores 0-2 (cpus=3). Cores 1/2 enter XNU. Broadcast
+  forms now also for the two platform kexts' TLBIALL/ICIALLU/BPIALL. Still: launchd SIGSEGV / "Boot task failed:
+  fstab", and once a kernel prefetch abort (fsr 0xF, permission) on core 2 at 0x80d44c08 =
+  IO80211Controller::getMetaClass, called through an object's vtable from OSMetaClass code: the IO80211 kext
+  text page was no longer executable on that core (kext memory released? the shim borrows IO80211 classes).

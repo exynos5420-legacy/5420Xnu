@@ -227,6 +227,9 @@ def assemble(src, base):
 MON_PA = 0x5A000000         # cpu1mon (~/exynos5/cpu1mon), outside XNU RAM / GPU pool / scanout
 
 
+MON_CORE = 1                # cpu1mon core (--mon-core); XNU must not use it (cpus <= MON_CORE)
+
+
 def mon_start_asm(mon_phys, mon_len):
     """Copy cpu1mon to MON_PA and release core 1 into it (as MpParkDxe / exy_cpu_start):
     entry -> SYSRAM_NS + 0x1C, PMU ARM_CORE1_CONFIGURATION = LOCAL_PWR_EN, sev until the
@@ -234,7 +237,7 @@ def mon_start_asm(mon_phys, mon_len):
     if not mon_len:
         return ""
     return f"""
-	@ cpu1mon: copy {mon_len:#x} bytes {mon_phys:#x} -> {MON_PA:#x}, start core 1
+	@ cpu1mon: copy {mon_len:#x} bytes {mon_phys:#x} -> {MON_PA:#x}, start core {MON_CORE}
 	ldr	r0, ={mon_phys:#x}
 	ldr	r1, ={MON_PA:#x}
 	ldr	r2, ={(mon_len + 3) // 4:#x}
@@ -250,7 +253,7 @@ def mon_start_asm(mon_phys, mon_len):
 	ldr	r1, ={MON_PA:#x}
 	str	r1, [r0]
 	dsb
-	ldr	r0, =0x10042080		@ PMU ARM_CORE1_CONFIGURATION
+	ldr	r0, ={0x10042000 + 0x80 * MON_CORE:#x}		@ PMU ARM_CORE{MON_CORE}_CONFIGURATION
 	ldr	r1, [r0, #4]
 	and	r1, r1, #3
 	cmp	r1, #3
@@ -768,8 +771,12 @@ def build(cps, stop, cmdline, ramdisk=None, emmc_root=False, fb=False, trust_cac
     struct.pack_into("<I", img, o, 0xee070f11)
     # Same for the local TLB flushes (flush_core_tlb / flush_core_tlb_asid):
     # TLBIALL -> TLBIALLIS, TLBIASID -> TLBIASIDIS.
+    # The two platform kexts carry their own copies (TLBIALL, ICIALLU, BPIALL): broadcast those as well.
     for va, old_w, new_w in ((0x800c8444, 0xee080f17, 0xee080f13),
-                             (0x800c84a0, 0xee080f57, 0xee080f53)):
+                             (0x800c84a0, 0xee080f57, 0xee080f53),
+                             (0x80e7e72c, 0xee080f17, 0xee080f13), (0x8104372c, 0xee080f17, 0xee080f13),
+                             (0x80e8a140, 0xee070f15, 0xee070f11), (0x81045d70, 0xee070f15, 0xee070f11),
+                             (0x80e7e880, 0xee070fd5, 0xee070fd1), (0x81043880, 0xee070fd5, 0xee070fd1)):
         o = v2p(va) - start
         assert struct.unpack_from("<I", img, o)[0] == old_w, f"TLB op at {va:#x}"
         struct.pack_into("<I", img, o, new_w)
@@ -1050,14 +1057,21 @@ def main():
                     help="rootdev=md0 instead of rd=md0: launchd runs normal Boot tasks (fstab mounts md1 on /private/var)")
     ap.add_argument("--trust-cache", action="append", default=[])
     ap.add_argument("--blob", action="append", default=[], help="PA:file copied to reserved RAM at boot")
-    ap.add_argument("--mon", help="cpu1mon.bin: start the USB debug monitor on core 1 (needs cpus=1)")
+    ap.add_argument("--mon", help="cpu1mon.bin: start the USB debug monitor on --mon-core (XNU needs cpus <= that core)")
+    ap.add_argument("--mon-core", type=int, default=1, help="A15 core for cpu1mon (1..3, default 1)")
     ap.add_argument("--bootimg", action="store_true",
                     help="also produce <out>-boot.img for lk2nd 'fastboot boot'")
     ap.add_argument("-o", default=os.path.join(ROOT, "build/xnu.bin"))
+    global MON_CORE
     a = ap.parse_args()
     cps = [(int(v, 0), mode) for v, mode in (c.split(":") for c in a.cp)]
     assert all(mode in ("a", "t") for _, mode in cps)
     assert not (a.ramdisk and a.emmc_root)
+    assert 1 <= a.mon_core <= 3
+    MON_CORE = a.mon_core
+    if a.mon:
+        nc = next((int(t[5:]) for t in a.args.split() if t.startswith("cpus=") and t[5:].isdigit()), 1)
+        assert nc <= a.mon_core, f"cpus={nc} would start core {a.mon_core}, which runs cpu1mon"
     # launchd treats rd=md0 as the restore environment and skips fstab; rootdev= also selects the root
     root = (" rootdev=md0" if a.normal_boot else " rd=md0") if a.ramdisk or a.emmc_root else ""
     args = a.args + root
