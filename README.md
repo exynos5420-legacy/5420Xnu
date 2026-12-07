@@ -183,6 +183,9 @@ legacy/       m0xnu's original Exynos 4412 tree
 - **Wi-Fi workaround.** wifid is still patched to skip configd's en0 check. It was needed while configd stalled (no
   `IOPlatformUUID`, now published by the shim, as in m0xnu) and may no longer be required.
 - **No sensor data in iOS.** The sensors aren't wired to Apple's embedded sensor drivers.
+- **Cydia icon missing on an existing /var.** installd validates /Applications apps with libmis and logs
+  "No code signature found" for Cydia, so LaunchServices never lists it. `mkrootfs.py --jailbreak` now passes
+  AllowAdHocSigning (patched installd) and thins Cydia to its signed 32-bit slice; that is not enough yet.
 
 ## Credits
 

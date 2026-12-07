@@ -528,7 +528,7 @@ int exy_sgx_start(void *self, void *provider)
         extern void exy_wifi_set_parent(void *parent_service);
         extern void exy_wlan_start(void);
         extern void exy_sensors_init(void);
-        if (0) exy_sensors_init();   /* disabled: touch I2C errors since sensors.c (investigating) */
+        exy_sensors_init();
         exy_wifi_set_parent(self);
         exy_wlan_start();
     }

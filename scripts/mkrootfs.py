@@ -182,6 +182,39 @@ def patched_wifid(raw, work, cdh):
     return out
 
 
+def patched_installd(raw, work, cdh):
+    """Jailbreak: installd validates /Applications apps with libmis and drops ad-hoc signed ones (Cydia) from the
+    LaunchServices database. Always pass kMISValidationOptionAllowAdHocSigning = YES."""
+    src = os.path.join(work, "installd.orig")
+    hfs_extract(raw, "/usr/libexec/installd", src)
+    d = bytearray(open(src, "rb").read())
+    thumb_patch(d, 0x473C4, 0x4000, "5cf0e6ec", "0120 00bf".replace(" ", ""))  # [opts allowAdhocSigning] -> YES
+    out = os.path.join(work, "installd")
+    open(out, "wb").write(d)
+    ent = os.path.join(work, "installd.ent")
+    open(ent, "wb").write(macho_entitlements(src))
+    open(os.path.join(cdh, "installd.cdhash"), "w").write(codesign(out, "com.apple.installd", ent) + "\n")
+    return out
+
+
+def thin_arm32(path):
+    """Keep only the 32-bit ARM slice of a fat Mach-O. Cydia ships a signed armv6 slice next to an unsigned arm64
+    one; libmis (installd) then reports "No code signature found" and Cydia never reaches LaunchServices."""
+    d = open(path, "rb").read()
+    if d[:4] != b"\xca\xfe\xba\xbe":
+        return False
+    import struct
+    for i in range(struct.unpack_from(">I", d, 4)[0]):
+        ct, _, off, sz, _ = struct.unpack_from(">IIIII", d, 8 + i * 20)
+        if ct == 12:                                  # CPU_TYPE_ARM
+            mode = os.stat(path).st_mode
+            os.remove(path)
+            open(path, "wb").write(d[off:off + sz])
+            os.chmod(path, mode)
+            return True
+    return False
+
+
 def install(src, dst, mode=0o755):
     if os.path.lexists(dst):
         os.remove(dst)                       # never overwrite in place: a decmpfs xattr would survive
@@ -254,6 +287,8 @@ def apply_rootfs(raw, img, work, cdh, args):
             run("tar", "xzf", freeze, "-C", jb)
             from jbhash import collect
             open(os.path.join(cdh, "jailbreak.cdhash"), "w").write("\n".join(collect(jb)) + "\n")
+            install(patched_installd(raw, work, cdh), os.path.join(m, "usr/libexec/installd"))
+            thin_arm32(os.path.join(m, "Applications/Cydia.app/Cydia"))
         run("df", "-h", m)
 
 
